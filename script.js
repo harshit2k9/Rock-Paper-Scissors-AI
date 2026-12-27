@@ -115,17 +115,23 @@
       }
       out.repeat=n>=2?normalize(c,prior,4):prior;
     } else out.repeat=prior;
-    // Periodicity expert: use the strongest repeated lag, but shrink weak evidence to the prior.
+    // Periodicity expert: compare the current suffix with earlier windows and learn
+    // the move that followed each matching window (not merely the most repeated symbol).
     let best={score:0, p:prior};
     for(let period=2;period<=Math.min(12,Math.floor(total/2));period++) {
-      let c={r:0,p:0,s:0}, matches=0;
-      for(let i=period;i<total;i++) if(h[i]===h[i-period]) {
-        const age=total-i, w=Math.pow(0.985,age); c[h[i]]+=w; matches+=w;
+      const context=h.slice(total-period), c={r:0,p:0,s:0};
+      let matches=0, weighted=0;
+      for(let end=period;end<total;end++) {
+        let same=true;
+        for(let j=0;j<period;j++) if(h[end-period+j]!==context[j]) {same=false;break;}
+        if(!same)continue;
+        const age=total-end, w=Math.pow(0.985,age);
+        c[h[end]]+=w; weighted+=w; matches++;
       }
-      const score=matches/(total-period+1);
-      if(score>best.score && matches>=2) best={score,p:normalize(c,prior,5)};
+      const score=weighted/(total-period+1);
+      if(score>best.score && matches>=2) best={score,p:normalize(c,prior,4)};
     }
-    out.periodic=best.score>0.25?best.p:prior;
+    out.periodic=best.score>0.08?best.p:prior;
     out.neural=total>=12 && state.examples.length>=12?nnForward(h):prior;
     return out;
   }
