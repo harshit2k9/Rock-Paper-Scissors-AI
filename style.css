@@ -20,3 +20,7 @@
 #reset-learning{border:0;background:none;color:#ff9b9b;font:600 10px 'DM Sans';cursor:pointer}
 #reset-learning:hover,#reset-game:hover{text-decoration:underline}
 @media(max-width:600px){.ai-panel{padding:20px}.ai-heading{align-items:flex-start}.ai-stats{gap:7px}.ai-stats>div{padding:10px 8px}.ai-stats strong{font-size:17px}.ai-stats .metric-label{font-size:8px;line-height:1.4}.ai-footer{align-items:flex-start;flex-direction:column}.prediction-card{padding:15px}.bar-row{grid-template-columns:60px 1fr 34px}}
+
+.ai-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.strategy-line{margin:10px 0 2px;padding:10px 12px;border-radius:10px;background:#83a9ff0d;color:#b9caff;font-size:11px}
+@media(max-width:600px){.ai-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
