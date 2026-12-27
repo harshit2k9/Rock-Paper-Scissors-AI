@@ -30,16 +30,18 @@
       <div class="card-footer"><span>Your training data stays on this device.</span><button id="reset-game" type="button">Reset match ↗</button></div>
     </section>
     <section class="ai-panel" aria-labelledby="ai-title">
-      <div class="ai-heading"><div><p class="eyebrow accent">LIVE MODEL INSIGHTS</p><h2 id="ai-title">Inside the AI's mind</h2></div><span class="model-tag">N-GRAM MODEL</span></div>
-      <p class="ai-description">A lightweight online learner looks for patterns in your recent move sequences. It predicts your next move, then plays the counter.</p>
+      <div class="ai-heading"><div><p class="eyebrow accent">LIVE MODEL INSIGHTS</p><h2 id="ai-title">Inside the AI's mind</h2></div><span class="model-tag">NEURAL + ENSEMBLE</span></div>
+      <p class="ai-description">A small neural network learns from recent move sequences. An ensemble combines its predictions with pattern statistics, then selects the move with the best expected payoff.</p>
       <div class="prediction-card">
         <div><span class="metric-label">NEXT MOVE PREDICTION</span><strong id="prediction">Waiting for data</strong><small id="confidence">Confidence —</small></div>
         <div class="prediction-icon" id="prediction-icon" aria-hidden="true">?</div>
       </div>
+      <p class="strategy-line" id="ai-strategy">Strategy: waiting for training data</p>
       <div class="ai-stats">
         <div><span class="metric-label">MOVES LEARNED</span><strong id="moves-learned">0</strong></div>
         <div><span class="metric-label">PREDICTION ACCURACY</span><strong id="accuracy">—</strong></div>
         <div><span class="metric-label">PATTERN MEMORY</span><strong id="patterns-count">0</strong></div>
+        <div><span class="metric-label">AI WIN RATE</span><strong id="ai-win-rate">—</strong></div>
       </div>
       <div class="distribution" aria-label="Learned move distribution">
         <div class="distribution-head"><span class="metric-label">YOUR MOVE DISTRIBUTION</span><span id="sample-count">0 samples</span></div>
