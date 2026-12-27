@@ -97,7 +97,7 @@
     const h=state.history, total=h.length;
     const globalCounts={r:0,p:0,s:0}, recentCounts={r:0,p:0,s:0};
     h.forEach(m=>globalCounts[m]++);
-    h.slice(-45).forEach((m,i)=>recentCounts[m]+=Math.pow(0.965,44-i));
+    const recent=h.slice(-45); recent.forEach((m,i)=>recentCounts[m]+=Math.pow(0.965,recent.length-1-i));
     const prior=normalize(recentCounts,uniform(),3);
     const out={frequency:normalize(globalCounts,uniform(),6),recent:normalize(recentCounts,uniform(),5)};
     for(let order=1;order<=5;order++) {
