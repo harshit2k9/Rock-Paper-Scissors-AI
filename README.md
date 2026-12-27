@@ -1,20 +1,34 @@
-# Rock Paper Scissors — Neural AI Arena
+# Rock Paper Scissors — Adaptive AI Arena
 
-A responsive, browser-based Rock Paper Scissors game with an online-trained neural network and a decision layer that maximizes estimated expected payoff.
+A responsive, browser-based Rock Paper Scissors game with a locally trained neural predictor and an online, performance-weighted ensemble.
 
-## AI architecture
+## Model architecture
 
-- **Neural network:** a small 12-step one-hot input, 16-unit tanh hidden layer, and 3-class softmax output.
-- **Online training:** each observed move becomes a supervised example; the network replays a rolling sample of recent examples after every round using backpropagation and gradient descent.
-- **Ensemble prediction:** blends neural probabilities with variable-order n-gram transition counts and smoothed move frequencies.
-- **Win-oriented decision layer:** evaluates each possible AI move against the predicted distribution and selects the move with the highest expected payoff (+1 win, 0 draw, -1 loss).
-- **Uncertainty handling:** randomizes when the estimated advantage is too small instead of presenting a weak prediction as certainty.
-- **Live metrics:** prediction accuracy and AI win rate are tracked separately.
-- **Local-first:** weights, examples, and move history persist in localStorage. No backend, API key, or external ML service is needed.
+The AI uses several independent experts rather than trusting one model:
 
-## Important limitation
+- **Global frequency:** smoothed long-run move frequencies.
+- **Recent frequency:** exponentially decayed recent behavior.
+- **Variable-order Markov experts:** context lengths 1–5 with recency decay and Bayesian backoff.
+- **Run-length expert:** looks for behavior associated with the current repeated-move streak.
+- **Periodicity expert:** checks for repeated cycles at short lags.
+- **Neural expert:** a compact online-trained multilayer perceptron, activated only after an initial history has accumulated.
+- **Adaptive mixture:** expert weights are updated after each observed move using prequential log loss. Experts that predict better gain influence; weak experts lose influence.
+- **Decision policy:** computes expected payoff for each move and uses a softmax policy to randomize when the estimated advantage is weak.
 
-A neural network does not guarantee wins. Rock Paper Scissors has no universally winning move; against truly random play, no predictor can consistently gain an advantage. The model aims to exploit repeatable patterns while avoiding overconfidence. Its results depend on the amount and stability of observed behavior.
+## Evaluation
+
+- Predictions are evaluated prequentially: the forecast is made before the next user move is observed.
+- Overall and last-50 prediction accuracy are tracked separately.
+- Confidence calibration is summarized using confidence buckets and an approximate expected calibration error.
+- AI win rate is measured independently from prediction accuracy.
+
+## Limitations
+
+There is no guaranteed winning strategy against genuinely random play. In that setting, no predictor can consistently do better than chance. The model is designed to identify stable, exploitable patterns, adapt when those patterns change, and avoid excessive confidence when evidence is weak. Metrics from a single browser session are not a controlled benchmark.
+
+## Persistence and privacy
+
+Model weights, expert scores, training examples, and move history are stored in this browser's localStorage. Nothing is sent to a server. **Reset AI memory** clears the locally stored model.
 
 ## Run locally
 
@@ -28,12 +42,4 @@ Open http://localhost:8000.
 
 ## GitHub Pages
 
-This is a static site and can be deployed from the repository root using the included GitHub Actions Pages workflow.
-
-## Privacy
-
-Training examples, model weights, and best streak remain in this browser's localStorage. Use **Reset AI memory** to erase the neural network and training history.
-
-## License
-
-No license is declared.
+The site is static and can be deployed from the repository root with the repository's GitHub Pages workflow.
