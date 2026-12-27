@@ -21,6 +21,18 @@
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
       if (saved && Array.isArray(saved.history) && saved.totals) return { ...emptyModel(), ...saved };
+      // Migrate move history from the earlier n-gram-only version and rebuild supervised examples.
+      const previous = JSON.parse(localStorage.getItem('rps-adaptive-ai-v1'));
+      if (previous && Array.isArray(previous.history) && previous.totals) {
+        const migrated = { ...emptyModel(), history: previous.history.slice(-500),
+          transitions: previous.transitions || {}, totals: previous.totals,
+          predictions: previous.predictions || 0, correct: previous.correct || 0 };
+        migrated.examples = migrated.history.map((move, index) => ({
+          x: encode(migrated.history.slice(Math.max(0, index - INPUT_STEPS), index)), y: move
+        })).slice(-300);
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch (_) {}
+        return migrated;
+      }
     } catch (_) {}
     return emptyModel();
   }
