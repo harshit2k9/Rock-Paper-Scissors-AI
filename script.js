@@ -1,236 +1,245 @@
 (() => {
+  'use strict';
   const MOVES = ['r', 'p', 's'];
   const WORDS = { r: 'Rock', p: 'Paper', s: 'Scissors' };
   const EMOJI = { r: '✊', p: '✋', s: '✌️' };
   const BEATS = { r: 's', p: 'r', s: 'p' };
-  const STORAGE_KEY = 'rps-adaptive-ai-v2';
-  const BEST_KEY = 'rps-best-streak';
-  const INPUT_STEPS = 12, INPUT_SIZE = INPUT_STEPS * 3, HIDDEN_SIZE = 16;
-  const $ = (id) => document.getElementById(id);
+  const KEY = 'rps-adaptive-ai-v3';
+  const OLD_KEYS = ['rps-adaptive-ai-v2', 'rps-adaptive-ai-v1'];
+  const STEPS = 12, INPUTS = STEPS * 3, HIDDEN = 18;
+  const EXPERTS = ['frequency', 'recent', 'markov1', 'markov2', 'markov3', 'markov4', 'markov5', 'repeat', 'periodic', 'neural'];
+  const $ = id => document.getElementById(id);
+  const uniform = () => ({ r: 1/3, p: 1/3, s: 1/3 });
+  const fresh = () => ({
+    version: 3, history: [], totals: { r: 0, p: 0, s: 0 }, examples: [], nn: null,
+    expertWeights: Object.fromEntries(EXPERTS.map(k => [k, 1])),
+    predictions: 0, correct: 0, aiRounds: 0, aiWins: 0, aiDraws: 0,
+    recentResults: [], recentLosses: [], calibration: Array.from({length: 10}, () => ({n:0, confidence:0, correct:0}))
+  });
 
-  let state = loadState();
-  let userScore = 0, computerScore = 0, streak = 0, round = 0;
-  let bestStreak = Number(localStorage.getItem(BEST_KEY) || 0);
-  let pendingDecision = null;
-
-  function emptyModel() {
-    return { history: [], transitions: {}, totals: { r: 0, p: 0, s: 0 }, examples: [], nn: null,
-      predictions: 0, correct: 0, aiRounds: 0, aiWins: 0, aiDraws: 0 };
-  }
-  function loadState() {
+  function load() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (saved && Array.isArray(saved.history) && saved.totals) return { ...emptyModel(), ...saved };
-      // Migrate move history from the earlier n-gram-only version and rebuild supervised examples.
-      const previous = JSON.parse(localStorage.getItem('rps-adaptive-ai-v1'));
-      if (previous && Array.isArray(previous.history) && previous.totals) {
-        const migrated = { ...emptyModel(), history: previous.history.slice(-500),
-          transitions: previous.transitions || {}, totals: previous.totals,
-          predictions: previous.predictions || 0, correct: previous.correct || 0 };
-        migrated.examples = migrated.history.map((move, index) => ({
-          x: encode(migrated.history.slice(Math.max(0, index - INPUT_STEPS), index)), y: move
-        })).slice(-300);
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch (_) {}
-        return migrated;
+      const current = JSON.parse(localStorage.getItem(KEY));
+      if (current && current.version === 3 && Array.isArray(current.history)) return { ...fresh(), ...current };
+      for (const key of OLD_KEYS) {
+        const old = JSON.parse(localStorage.getItem(key));
+        if (old && Array.isArray(old.history)) {
+          const s = fresh();
+          s.history = old.history.slice(-500).filter(m => MOVES.includes(m));
+          s.totals = { r:0, p:0, s:0 };
+          s.history.forEach(m => s.totals[m]++);
+          s.examples = s.history.map((m,i) => ({x:encode(s.history.slice(Math.max(0,i-STEPS),i)), y:m})).slice(-300);
+          return s;
+        }
       }
     } catch (_) {}
-    return emptyModel();
+    return fresh();
   }
-  function saveState() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {}
-  }
-  function randomWeight() { return (Math.random() * 2 - 1) * 0.18; }
-  function ensureNetwork() {
-    if (state.nn) return;
-    state.nn = {
-      w1: Array.from({ length: HIDDEN_SIZE }, () => Array.from({ length: INPUT_SIZE }, randomWeight)),
-      b1: Array(HIDDEN_SIZE).fill(0),
-      w2: Array.from({ length: 3 }, () => Array.from({ length: HIDDEN_SIZE }, randomWeight)),
-      b2: Array(3).fill(0)
-    };
-  }
+  let state = load();
+  let userScore=0, aiScore=0, streak=0, round=1;
+  let bestStreak=Number(localStorage.getItem('rps-best-streak') || 0);
+  let pending=null;
+
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) {} }
   function encode(history) {
-    const input = Array(INPUT_SIZE).fill(0);
-    const recent = history.slice(-INPUT_STEPS);
-    recent.forEach((move, i) => { input[i * 3 + MOVES.indexOf(move)] = 1; });
-    return input;
+    const x=Array(INPUTS).fill(0);
+    history.slice(-STEPS).forEach((m,i)=>{ const k=MOVES.indexOf(m); if(k>=0)x[i*3+k]=1; });
+    return x;
   }
-  function softmax(values) {
-    const max = Math.max(...values);
-    const exps = values.map(v => Math.exp(v - max));
-    const sum = exps.reduce((a, b) => a + b, 0);
-    return exps.map(v => v / sum);
+  function normalize(counts, prior=uniform(), strength=5) {
+    const total=MOVES.reduce((s,m)=>s+counts[m],0);
+    const denom=total+strength;
+    return Object.fromEntries(MOVES.map(m=>[m,(counts[m]+strength*prior[m])/denom]));
   }
-  function networkPredict(history) {
-    ensureNetwork();
-    const x = encode(history), nn = state.nn;
-    const hidden = nn.w1.map((weights, i) => Math.tanh(weights.reduce((sum, w, j) => sum + w * x[j], nn.b1[i])));
-    const probs = softmax(nn.w2.map((weights, i) => weights.reduce((sum, w, j) => sum + w * hidden[j], nn.b2[i])));
-    return Object.fromEntries(MOVES.map((move, i) => [move, probs[i]]));
+  function softmax(a) {
+    const mx=Math.max(...a), ex=a.map(v=>Math.exp(v-mx)), sum=ex.reduce((x,y)=>x+y,0);
+    return ex.map(v=>v/sum);
   }
-  function trainNetwork() {
-    ensureNetwork();
-    // Replay a small recent window so the network learns online without external libraries.
-    const examples = state.examples.slice(-100), nn = state.nn, rate = 0.018;
-    for (let epoch = 0; epoch < 3; epoch++) {
-      for (const example of examples) {
-        const x = example.x;
-        const hidden = nn.w1.map((weights, i) => Math.tanh(weights.reduce((sum, w, j) => sum + w * x[j], nn.b1[i])));
-        const output = softmax(nn.w2.map((weights, i) => weights.reduce((sum, w, j) => sum + w * hidden[j], nn.b2[i])));
-        const target = MOVES.indexOf(example.y);
-        const deltaOut = output.map((p, i) => p - (i === target ? 1 : 0));
-        const deltaHidden = hidden.map((h, j) => (1 - h * h) * nn.w2.reduce((sum, row, i) => sum + row[j] * deltaOut[i], 0));
-        for (let i = 0; i < 3; i++) {
-          for (let j = 0; j < HIDDEN_SIZE; j++) nn.w2[i][j] -= rate * deltaOut[i] * hidden[j];
-          nn.b2[i] -= rate * deltaOut[i];
-        }
-        for (let j = 0; j < HIDDEN_SIZE; j++) {
-          for (let k = 0; k < INPUT_SIZE; k++) nn.w1[j][k] -= rate * deltaHidden[j] * x[k];
-          nn.b1[j] -= rate * deltaHidden[j];
-        }
+  function initNN() {
+    if(state.nn)return;
+    const rand=()=>((Math.random()*2)-1)*0.12;
+    state.nn={w1:Array.from({length:HIDDEN},()=>Array.from({length:INPUTS},rand)),b1:Array(HIDDEN).fill(0),
+      w2:Array.from({length:3},()=>Array.from({length:HIDDEN},rand)),b2:Array(3).fill(0)};
+  }
+  function nnForward(history) {
+    initNN(); const x=encode(history), n=state.nn;
+    const h=n.w1.map((row,i)=>Math.tanh(row.reduce((s,w,j)=>s+w*x[j],n.b1[i])));
+    const p=softmax(n.w2.map((row,i)=>row.reduce((s,w,j)=>s+w*h[j],n.b2[i])));
+    return Object.fromEntries(MOVES.map((m,i)=>[m,p[i]]));
+  }
+  function trainNN() {
+    initNN(); const n=state.nn, examples=state.examples.slice(-90);
+    if(examples.length<8)return;
+    for(let epoch=0;epoch<2;epoch++) for(const ex of examples) {
+      const x=ex.x, h=n.w1.map((row,i)=>Math.tanh(row.reduce((s,w,j)=>s+w*x[j],n.b1[i])));
+      const p=softmax(n.w2.map((row,i)=>row.reduce((s,w,j)=>s+w*h[j],n.b2[i])));
+      const y=MOVES.indexOf(ex.y), d=p.map((v,i)=>v-(i===y?1:0));
+      const dh=h.map((v,j)=>(1-v*v)*n.w2.reduce((s,row,i)=>s+row[j]*d[i],0));
+      const rate=0.012/Math.sqrt(1+examples.length/100);
+      for(let i=0;i<3;i++){for(let j=0;j<HIDDEN;j++)n.w2[i][j]-=rate*d[i]*h[j];n.b2[i]-=rate*d[i];}
+      for(let j=0;j<HIDDEN;j++){for(let k=0;k<INPUTS;k++)n.w1[j][k]-=rate*dh[j]*x[k];n.b1[j]-=rate*dh[j];}
+    }
+  }
+  function countsForContext(order) {
+    const h=state.history, context=h.slice(-order);
+    const c={r:0,p:0,s:0}; let mass=0;
+    for(let i=order;i<h.length;i++) {
+      let match=true;
+      for(let j=0;j<order;j++) if(h[i-order+j]!==context[j]) {match=false;break;}
+      if(!match)continue;
+      const age=h.length-i;
+      const w=Math.pow(0.985,age);
+      c[h[i]]+=w; mass+=w;
+    }
+    return {counts:c,mass};
+  }
+  function expertForecasts() {
+    const h=state.history, total=h.length;
+    const globalCounts={r:0,p:0,s:0}, recentCounts={r:0,p:0,s:0};
+    h.forEach(m=>globalCounts[m]++);
+    h.slice(-45).forEach((m,i)=>recentCounts[m]+=Math.pow(0.965,44-i));
+    const prior=normalize(recentCounts,uniform(),3);
+    const out={frequency:normalize(globalCounts,uniform(),6),recent:normalize(recentCounts,uniform(),5)};
+    for(let order=1;order<=5;order++) {
+      if(total<order+2){out['markov'+order]=prior;continue;}
+      const {counts,mass}=countsForContext(order);
+      out['markov'+order]=mass?normalize(counts,prior,Math.max(2.5,7-order)):prior;
+    }
+    // Run-length expert: estimate whether the current streak continues.
+    if(total>=3) {
+      let run=1; while(run<Math.min(12,total)&&h[total-1-run]===h[total-1])run++;
+      const c={r:0,p:0,s:0}; let n=0;
+      for(let i=1;i<h.length;i++) {
+        let oldRun=1; while(oldRun<Math.min(12,i)&&h[i-1-oldRun]===h[i-1])oldRun++;
+        if(oldRun===run){c[h[i]]++;n++;}
       }
+      out.repeat=n>=2?normalize(c,prior,4):prior;
+    } else out.repeat=prior;
+    // Periodicity expert: use the strongest repeated lag, but shrink weak evidence to the prior.
+    let best={score:0, p:prior};
+    for(let period=2;period<=Math.min(12,Math.floor(total/2));period++) {
+      let c={r:0,p:0,s:0}, matches=0;
+      for(let i=period;i<total;i++) if(h[i]===h[i-period]) {
+        const age=total-i, w=Math.pow(0.985,age); c[h[i]]+=w; matches+=w;
+      }
+      const score=matches/(total-period+1);
+      if(score>best.score && matches>=2) best={score,p:normalize(c,prior,5)};
     }
+    out.periodic=best.score>0.25?best.p:prior;
+    out.neural=total>=12 && state.examples.length>=12?nnForward(h):prior;
+    return out;
   }
-
-  function learn(move) {
-    const history = state.history;
-    const features = encode(history);
-    state.examples.push({ x: features, y: move });
-    if (state.examples.length > 300) state.examples.shift();
-    for (let order = 1; order <= 4; order++) {
-      if (history.length < order) continue;
-      const context = history.slice(-order).join('');
-      if (!state.transitions[order]) state.transitions[order] = {};
-      if (!state.transitions[order][context]) state.transitions[order][context] = { r: 0, p: 0, s: 0 };
-      state.transitions[order][context][move]++;
+  function mixForecast(experts) {
+    const weights=state.expertWeights;
+    const sum=EXPERTS.reduce((s,k)=>s+Math.max(0.04,weights[k]||1),0);
+    const p={r:0,p:0,s:0};
+    for(const k of EXPERTS) {
+      const w=Math.max(0.04,weights[k]||1)/sum;
+      for(const m of MOVES)p[m]+=w*experts[k][m];
     }
-    state.totals[move]++;
-    history.push(move);
-    if (history.length > 500) history.shift();
-    trainNetwork();
-    saveState();
+    return p;
   }
-
-  function predictNext() {
-    const history = state.history;
-    const ngram = { r: 1, p: 1, s: 1 };
-    let evidence = 0;
-    for (let order = 1; order <= 4; order++) {
-      if (history.length < order) continue;
-      const counts = state.transitions[order]?.[history.slice(-order).join('')];
-      if (!counts) continue;
-      const total = MOVES.reduce((sum, move) => sum + counts[move], 0);
-      const weight = order * order;
-      for (const move of MOVES) ngram[move] += counts[move] * weight;
-      evidence += total;
+  function updateExperts(pending, actual) {
+    const eta=0.16;
+    for(const k of EXPERTS) {
+      const p=Math.max(0.025,pending.experts[k][actual]);
+      state.expertWeights[k]=Math.max(0.04,Math.min(8,(state.expertWeights[k]||1)*Math.exp(-eta*(-Math.log(p)))));
     }
-    const ngramTotal = MOVES.reduce((sum, move) => sum + ngram[move], 0);
-    const ngramP = Object.fromEntries(MOVES.map(move => [move, ngram[move] / ngramTotal]));
-    const totalMoves = MOVES.reduce((sum, move) => sum + state.totals[move], 0);
-    const frequencyP = Object.fromEntries(MOVES.map(move => [move, (state.totals[move] + 1) / (totalMoves + 3)]));
-    const nnP = networkPredict(history);
-    const nnWeight = Math.min(0.62, state.examples.length / 50 * 0.62);
-    const ngramWeight = evidence ? 0.58 * (1 - nnWeight * 0.45) : 0.18;
-    const frequencyWeight = Math.max(0.08, 1 - nnWeight - ngramWeight);
-    const totalWeight = nnWeight + ngramWeight + frequencyWeight;
-    const probabilities = Object.fromEntries(MOVES.map(move => [move,
-      (nnP[move] * nnWeight + ngramP[move] * ngramWeight + frequencyP[move] * frequencyWeight) / totalWeight
-    ]));
-    return { probabilities, nnP, evidence };
+    // Prevent numerical collapse while preserving relative skill.
+    const max=Math.max(...EXPERTS.map(k=>state.expertWeights[k]));
+    if(max>0) for(const k of EXPERTS) state.expertWeights[k]/=max;
   }
-
-  function chooseWinningMove(probabilities) {
-    // Expected payoff: +1 for an AI win, 0 for a draw, -1 for an AI loss.
-    const payoffs = Object.fromEntries(MOVES.map(ai => [ai,
-      MOVES.reduce((sum, user) => {
-        if (user === ai) return sum;
-        return sum + probabilities[user] * (BEATS[ai] === user ? 1 : -1);
-      }, 0)
-    ]));
-    const ranked = [...MOVES].sort((a, b) => payoffs[b] - payoffs[a]);
-    const edge = payoffs[ranked[0]] - payoffs[ranked[1]];
-    // If there is no meaningful predictive edge, randomize instead of pretending certainty.
-    const selected = edge < 0.035 ? MOVES[Math.floor(Math.random() * 3)] : ranked[0];
-    return { move: selected, payoffs, edge, predicted: MOVES.slice().sort((a, b) => probabilities[b] - probabilities[a])[0], probabilities };
+  function decide(p) {
+    const payoff={};
+    for(const ai of MOVES) payoff[ai]=MOVES.reduce((s,user)=>{
+      if(user===ai)return s;
+      return s+p[user]*(BEATS[ai]===user?1:-1);
+    },0);
+    const sorted=[...MOVES].sort((a,b)=>payoff[b]-payoff[a]);
+    const edge=payoff[sorted[0]]-payoff[sorted[1]];
+    // Softmax over expected payoff keeps the policy randomized when the evidence is weak.
+    const temperature=edge<0.07?0.24:0.09;
+    const probs=softmax(MOVES.map(m=>payoff[m]/temperature));
+    let r=Math.random(), move=sorted[0];
+    for(let i=0;i<MOVES.length;i++){r-=probs[i];if(r<=0){move=MOVES[i];break;}}
+    const predicted=[...MOVES].sort((a,b)=>p[b]-p[a])[0];
+    return {move,predicted,p,edge,payoff};
   }
-
-  function renderAI() {
-    const forecast = predictNext();
-    const decision = chooseWinningMove(forecast.probabilities);
-    const predicted = decision.predicted;
-    $('moves-learned').textContent = state.history.length;
-    $('accuracy').textContent = state.predictions ? Math.round(state.correct / state.predictions * 100) + '%' : '—';
-    $('ai-win-rate').textContent = state.aiRounds ? Math.round(state.aiWins / state.aiRounds * 100) + '%' : '—';
-    const patternCount = Object.values(state.transitions).reduce((sum, contexts) => sum + Object.keys(contexts).length, 0);
-    $('patterns-count').textContent = patternCount;
-    $('prediction').textContent = state.history.length ? WORDS[predicted] : 'Waiting for data';
-    $('prediction-icon').textContent = state.history.length ? EMOJI[predicted] : '…';
-    $('confidence').textContent = state.history.length ? Math.round(forecast.probabilities[predicted] * 100) + '% ensemble probability' : 'The model is untrained';
-    $('ai-strategy').textContent = decision.edge < 0.035 ? 'Low confidence · randomized' : 'Counter: ' + WORDS[decision.move];
-    const total = MOVES.reduce((sum, move) => sum + state.totals[move], 0);
-    $('sample-count').textContent = total + (total === 1 ? ' sample' : ' samples');
-    const names = { r: 'rock', p: 'paper', s: 'scissors' };
-    for (const move of MOVES) {
-      const pct = total ? Math.round(state.totals[move] / total * 100) : 0;
-      $(names[move] + '-bar').style.width = pct + '%';
-      $(names[move] + '-percent').textContent = pct + '%';
+  function forecast() {
+    const experts=expertForecasts(), p=mixForecast(experts), decision=decide(p);
+    return {experts,p,decision};
+  }
+  function learn(actual) {
+    if(pending && state.history.length>=3) {
+      const pred=pending.decision.predicted, conf=pending.p[pred];
+      state.predictions++; if(pred===actual)state.correct++;
+      const bin=Math.min(9,Math.floor(conf*10));
+      state.calibration[bin].n++; state.calibration[bin].confidence+=conf;
+      if(pred===actual)state.calibration[bin].correct++;
+      state.recentResults.push(pred===actual?1:0);
+      if(state.recentResults.length>50)state.recentResults.shift();
+      updateExperts(pending,actual);
     }
-    pendingDecision = decision;
+    const x=encode(state.history);
+    state.examples.push({x,y:actual}); if(state.examples.length>400)state.examples.shift();
+    state.totals[actual]++;
+    state.history.push(actual); if(state.history.length>500)state.history.shift();
+    trainNN(); save();
   }
-
-  function game(userMove) {
-    if (pendingDecision?.predicted) {
-      state.predictions++;
-      if (pendingDecision.predicted === userMove) state.correct++;
+  function render() {
+    const f=forecast(), d=f.decision, p=f.p;
+    $('moves-learned').textContent=state.history.length;
+    $('accuracy').textContent=state.predictions?Math.round(state.correct/state.predictions*100)+'%':'—';
+    $('ai-win-rate').textContent=state.aiRounds?Math.round(state.aiWins/state.aiRounds*100)+'%':'—';
+    const patterns=Object.values(state.expertWeights).filter(w=>w>0.1).length;
+    $('patterns-count').textContent=patterns+' experts';
+    $('prediction').textContent=state.history.length?WORDS[d.predicted]:'Waiting for data';
+    $('prediction-icon').textContent=state.history.length?EMOJI[d.predicted]:'…';
+    $('confidence').textContent=state.history.length?Math.round(p[d.predicted]*100)+'% ensemble probability':'Collecting initial observations';
+    $('ai-strategy').textContent=d.edge<0.07?'No strong edge · mixed strategy':'Counter: '+WORDS[d.move]+' · estimated edge '+Math.round(d.edge*100)+'%';
+    const total=MOVES.reduce((s,m)=>s+state.totals[m],0);
+    $('sample-count').textContent=total+' '+(total===1?'sample':'samples');
+    const ids={r:'rock',p:'paper',s:'scissors'};
+    for(const m of MOVES){const pct=total?Math.round(state.totals[m]/total*100):0;$(ids[m]+'-bar').style.width=pct+'%';$(ids[m]+'-percent').textContent=pct+'%';}
+    const rolling=state.recentResults.length?Math.round(state.recentResults.reduce((a,b)=>a+b,0)/state.recentResults.length*100)+'%':'—';
+    if($('rolling-accuracy'))$('rolling-accuracy').textContent=rolling;
+    const calibrated=state.calibration.filter(b=>b.n>=5);
+    const ece=calibrated.length?calibrated.reduce((s,b)=>s+b.n*Math.abs(b.correct/b.n-b.confidence/b.n),0)/calibrated.reduce((s,b)=>s+b.n,0):null;
+    if($('calibration-error'))$('calibration-error').textContent=ece===null?'Warming up':Math.round(ece*100)+'%';
+    if($('expert-leader')) {
+      const leader=[...EXPERTS].sort((a,b)=>state.expertWeights[b]-state.expertWeights[a])[0];
+      $('expert-leader').textContent=leader.replace('markov','Markov ');
     }
-    const decision = pendingDecision || chooseWinningMove({ r: 1/3, p: 1/3, s: 1/3 });
-    const aiMove = decision.move;
-    const outcome = userMove === aiMove ? 'draw' : BEATS[aiMove] === userMove ? 'lose' : 'win';
-    round++;
-    $('round-number').textContent = round;
-    document.querySelectorAll('.choice').forEach(el => el.classList.remove('green-glow', 'red-glow', 'gray-glow'));
-    const chosen = $(userMove);
+    pending={...f};
+  }
+  function play(user) {
+    const decision=pending?.decision||decide(uniform());
+    const ai=decision.move;
     state.aiRounds++;
-    if (outcome === 'lose') {
-      computerScore++; streak = 0; state.aiWins++;
-      chosen.classList.add('red-glow');
-      $('result-text').textContent = WORDS[aiMove] + ' beats ' + WORDS[userMove] + '. The AI takes this round!';
-      $('action-message').textContent = decision.predicted === userMove ? 'Prediction correct — winning counter selected.' : 'The AI chose its best estimated counter. It will learn from this move.';
-    } else if (outcome === 'win') {
-      userScore++; streak++; bestStreak = Math.max(bestStreak, streak);
-      localStorage.setItem(BEST_KEY, String(bestStreak));
-      chosen.classList.add('green-glow');
-      $('result-text').textContent = WORDS[userMove] + ' beats ' + WORDS[aiMove] + '. You win this round!';
-      $('action-message').textContent = 'You beat the AI this time. Your move has been added to training.';
-    } else {
-      state.aiDraws++;
-      chosen.classList.add('gray-glow');
-      $('result-text').textContent = 'Both chose ' + WORDS[userMove] + '. It is a draw.';
-      $('action-message').textContent = 'A tie. The model still learns from your choice.';
-    }
-    $('user-score').textContent = userScore;
-    $('computer-score').textContent = computerScore;
-    $('streak').textContent = streak;
-    $('best-streak').textContent = bestStreak;
-    learn(userMove);
-    renderAI();
+    const userWon=user!==ai && BEATS[user]===ai;
+    const aiWon=user!==ai && BEATS[ai]===user;
+    if(aiWon){aiScore++;state.aiWins++;streak=0;$(user).classList.add('red-glow');$('result-text').textContent=WORDS[ai]+' beats '+WORDS[user]+'. AI wins this round.';$('action-message').textContent=decision.predicted===user?'Forecast correct; the counter was selected.':'The chosen move maximized estimated payoff.';}
+    else if(userWon){userScore++;streak++;bestStreak=Math.max(bestStreak,streak);localStorage.setItem('rps-best-streak',String(bestStreak));$(user).classList.add('green-glow');$('result-text').textContent=WORDS[user]+' beats '+WORDS[ai]+'. You win this round!';$('action-message').textContent='Your move is now part of the training history.';}
+    else {state.aiDraws++;$(user).classList.add('gray-glow');$('result-text').textContent='Both chose '+WORDS[user]+'. Draw.';$('action-message').textContent='The model learns from draws too.';}
+    $('round-number').textContent=++round;$('user-score').textContent=userScore;$('computer-score').textContent=aiScore;
+    $('streak').textContent=streak;$('best-streak').textContent=bestStreak;
+    document.querySelectorAll('.choice').forEach(el=>el.classList.remove('green-glow','red-glow','gray-glow'));
+    $(user).classList.add(aiWon?'red-glow':userWon?'green-glow':'gray-glow');
+    learn(user); render();
   }
-
-  MOVES.forEach(move => $(move).addEventListener('click', () => game(move)));
-  $('reset-game').addEventListener('click', () => {
-    userScore = 0; computerScore = 0; streak = 0; round = 0;
-    $('user-score').textContent = '0'; $('computer-score').textContent = '0';
-    $('streak').textContent = '0'; $('round-number').textContent = '1';
-    $('result-text').textContent = 'Match reset. The AI keeps its learned model.';
-    $('action-message').textContent = 'Your move history remains available for learning.';
-    document.querySelectorAll('.choice').forEach(el => el.classList.remove('green-glow', 'red-glow', 'gray-glow'));
+  MOVES.forEach(m=>$(m).addEventListener('click',()=>play(m)));
+  $('reset-game').addEventListener('click',()=>{
+    userScore=0;aiScore=0;streak=0;round=1;
+    $('user-score').textContent='0';$('computer-score').textContent='0';$('streak').textContent='0';$('round-number').textContent='1';
+    $('result-text').textContent='Match reset. The AI keeps its learned model.';$('action-message').textContent='Training history is preserved.';
+    document.querySelectorAll('.choice').forEach(el=>el.classList.remove('green-glow','red-glow','gray-glow'));
   });
-  $('reset-learning').addEventListener('click', () => {
-    if (!window.confirm('Erase the AI neural network, learned patterns, and training history?')) return;
-    state = emptyModel(); saveState(); renderAI();
-    $('result-text').textContent = 'AI memory cleared. A fresh neural network is ready.';
-    $('action-message').textContent = 'The opponent will start learning from your next move.';
+  $('reset-learning').addEventListener('click',()=>{
+    if(!window.confirm('Erase the AI model, expert performance, and training history?'))return;
+    state=fresh();pending=null;save();render();
+    $('result-text').textContent='AI memory cleared. The model will learn from new rounds.';
+    $('action-message').textContent='Initial observations will be collected before making confident predictions.';
   });
-  $('best-streak').textContent = bestStreak;
-  renderAI();
+  $('best-streak').textContent=bestStreak;
+  render();
 })();
