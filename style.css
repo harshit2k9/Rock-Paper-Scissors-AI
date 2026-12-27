@@ -24,3 +24,9 @@
 .ai-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
 .strategy-line{margin:10px 0 2px;padding:10px 12px;border-radius:10px;background:#83a9ff0d;color:#b9caff;font-size:11px}
 @media(max-width:600px){.ai-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Adaptive ensemble metrics */
+.ai-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.ai-stats>div{min-width:0}
+.ai-stats strong{overflow-wrap:anywhere}
+@media(max-width:600px){.ai-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
